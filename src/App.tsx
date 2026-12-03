@@ -13,6 +13,7 @@ import { getAllProduk, updateProduk } from './db/produkRepo';
 import { getRiwayatHariIni, simpanTransaksi } from './db/transaksiRepo';
 import { catatLogStok } from './db/stokRepo';
 import { login, type Pengguna } from './db/penggunaRepo';
+import { initDB } from './db/client';
 
 export default function App() {
   const [screen, setScreen] = useState<'login' | 'kasir'>('login');
@@ -37,6 +38,8 @@ export default function App() {
     let active = true;
     (async () => {
       try {
+        await initDB();
+        if (!active) return;
         const [prods, history] = await Promise.all([getAllProduk(), getRiwayatHariIni()]);
         if (!active) return;
         setProducts(prods);
@@ -59,81 +62,6 @@ export default function App() {
     const history = await getRiwayatHariIni();
     setReceipts(history);
   };
-
-  function hitungStatusProduk(stokKarung: number, stokEceran: number, isKarung: boolean): ProductStatus {
-    if (stokKarung <= 0 && stokEceran <= 0) return 'habis';
-    if (stokKarung <= 2 || (isKarung && stokEceran <= 5)) return 'menipis';
-    return 'aman';
-  }
-
-  async function addEceranToCart(p: Product, qty: number) {
-    if (p.status === 'habis') {
-      setToast({ msg: 'Stok habis.', type: 'error' });
-      return;
-    }
-
-    const isKarung = p.unit === 'karung' || p.eceranPerKarung != null;
-
-    if (isKarung) {
-      const availEceran = p.stockEceran;
-      if (qty > availEceran && p.stockGudang > 0 && p.eceranPerKarung) {
-        const needed = qty - availEceran;
-        const neededKarung = Math.ceil(needed / p.eceranPerKarung);
-        const canOpen = Math.min(neededKarung, p.stockGudang);
-
-        const newGudang = p.stockGudang - canOpen;
-        const newEceran = p.stockEceran + canOpen * p.eceranPerKarung;
-
-        await updateProduk(p.id, {
-          stockGudang: newGudang,
-          stockEceran: newEceran,
-          status: hitungStatusProduk(newGudang, newEceran, true),
-        });
-        await catatLogStok({
-          idProduk: p.id,
-          jenisAksi: 'Konversi_Otomatis',
-          perubahanKarung: -canOpen,
-          perubahanKg: canOpen * p.eceranPerKarung,
-        });
-        await refreshProducts();
-
-        setToast({
-          msg: `Konversi otomatis: ${canOpen} karung dibuka (${canOpen * p.eceranPerKarung} kg).`,
-          type: 'info',
-        });
-        setBeratProduct(null);
-        return;
-      }
-    } else {
-      if (qty > p.stockGudang) {
-        setToast({ msg: 'Stok tidak mencukupi.', type: 'error' });
-        return;
-      }
-    }
-
-    const current = products.find((x) => x.id === p.id);
-    if (!current) return;
-    if (current.stockEceran < qty && isKarung) {
-      setToast({ msg: 'Stok eceran masih tidak mencukupi.', type: 'error' });
-      return;
-    }
-    if (!isKarung && current.stockGudang < qty) {
-      setToast({ msg: 'Stok tidak mencukupi.', type: 'error' });
-      return;
-    }
-
-    addToCart({
-      id: `c-${Date.now()}-${p.id}`,
-      productId: p.id,
-      name: p.name,
-      qty: qty,
-      unit: 'kg',
-      price: p.hargaEceranKg ?? p.price,
-      note: 'Eceran',
-    });
-    setBeratProduct(null);
-    setToast({ msg: 'Ditambahkan ke keranjang.', type: 'success' });
-  }
 
   const handleLogin = async (username: string, pin: string): Promise<string | null> => {
     const found = await login(username, pin);
@@ -180,6 +108,12 @@ export default function App() {
     setEditCartId(null);
   };
 
+  const hitungStatusProduk = (stokKarung: number, stokEceran: number, isKarung: boolean): ProductStatus => {
+    if (stokKarung <= 0 && stokEceran <= 0) return 'habis';
+    if (stokKarung <= 2 || (isKarung && stokEceran <= 5)) return 'menipis';
+    return 'aman';
+  };
+
   const updateStock = async (productId: string, patch: Partial<Product>) => {
     const before = products.find((p) => p.id === productId);
     await updateProduk(productId, patch);
@@ -196,6 +130,73 @@ export default function App() {
         perubahanKg: (patch.stockEceran ?? before.stockEceran) - before.stockEceran,
       });
     }
+  };
+
+  const addEceranToCart = async (p: Product, qty: number) => {
+    if (p.status === 'habis') {
+      setToast({ msg: 'Stok habis.', type: 'error' });
+      return;
+    }
+
+    const isKarung = p.unit === 'karung' || p.eceranPerKarung != null;
+
+    if (isKarung) {
+      const availEceran = p.stockEceran;
+      if (qty > availEceran && p.stockGudang > 0 && p.eceranPerKarung) {
+        const needed = qty - availEceran;
+        const neededKarung = Math.ceil(needed / p.eceranPerKarung);
+        const canOpen = Math.min(neededKarung, p.stockGudang);
+
+        const newGudang = p.stockGudang - canOpen;
+        const newEceran = p.stockEceran + canOpen * p.eceranPerKarung;
+
+        await updateProduk(p.id, {
+          stockGudang: newGudang,
+          stockEceran: newEceran,
+          status: hitungStatusProduk(newGudang, newEceran, true),
+        });
+        await catatLogStok({
+          idProduk: p.id,
+          jenisAksi: 'Konversi_Otomatis',
+          perubahanKarung: -canOpen,
+          perubahanKg: canOpen * p.eceranPerKarung,
+        });
+        await refreshProducts();
+
+        setToast({
+          msg: `Konversi otomatis: ${canOpen} karung dibuka (${canOpen * p.eceranPerKarung} kg).`,
+          type: 'info',
+        });
+      }
+    } else {
+      if (qty > p.stockGudang) {
+        setToast({ msg: 'Stok tidak mencukupi.', type: 'error' });
+        return;
+      }
+    }
+
+    const current = products.find((x) => x.id === p.id);
+    if (!current) return;
+    if (current.stockEceran < qty && isKarung) {
+      setToast({ msg: 'Stok eceran masih tidak mencukupi.', type: 'error' });
+      return;
+    }
+    if (!isKarung && current.stockGudang < qty) {
+      setToast({ msg: 'Stok tidak mencukupi.', type: 'error' });
+      return;
+    }
+
+    addToCart({
+      id: `c-${Date.now()}-${p.id}`,
+      productId: p.id,
+      name: p.name,
+      qty: qty,
+      unit: 'kg',
+      price: p.hargaEceranKg ?? p.price,
+      note: 'Eceran',
+    });
+    setBeratProduct(null);
+    setToast({ msg: 'Ditambahkan ke keranjang.', type: 'success' });
   };
 
   const handleCheckout = async (paid: number, change: number) => {
@@ -307,27 +308,6 @@ export default function App() {
           />
         )}
 
-        {toast && (
-          <div
-            style={{
-              position: 'absolute',
-              top: 110,
-              left: '50%',
-              transform: 'translateX(-50%)',
-              zIndex: 60,
-              padding: '10px 16px',
-              borderRadius: 12,
-              background: toast.type === 'error' ? '#FEE2E2' : toast.type === 'success' ? '#DCFCE7' : '#BFDBFE',
-              color: toast.type === 'error' ? '#991B1B' : toast.type === 'success' ? '#166534' : '#1E40AF',
-              fontSize: 14,
-              fontWeight: 600,
-              boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
-            }}
-          >
-            {toast.msg}
-          </div>
-        )}
-
         {showCart && (
           <SheetKeranjang
             items={cart}
@@ -352,6 +332,27 @@ export default function App() {
 
         {showRekap && role === 'admin' && (
           <ModalRekap receipts={receipts} onClose={() => setShowRekap(false)} />
+        )}
+
+        {toast && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 110,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 60,
+              padding: '10px 16px',
+              borderRadius: 12,
+              background: toast.type === 'error' ? '#FEE2E2' : toast.type === 'success' ? '#DCFCE7' : '#BFDBFE',
+              color: toast.type === 'error' ? '#991B1B' : toast.type === 'success' ? '#166534' : '#1E40AF',
+              fontSize: 14,
+              fontWeight: 600,
+              boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+            }}
+          >
+            {toast.msg}
+          </div>
         )}
       </div>
     </div>

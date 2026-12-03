@@ -1,5 +1,5 @@
 import type { Product, ProductStatus, ProductUnit } from '../types';
-import { getDB, persist } from './client';
+import { getDB } from './client';
 
 function rowToProduct(row: Record<string, unknown>): Product {
   const unit = (String(row.satuan ?? 'pcs') as ProductUnit);
@@ -24,17 +24,14 @@ function rowToProduct(row: Record<string, unknown>): Product {
 }
 
 export async function getAllProduk(): Promise<Product[]> {
-  const db = await getDB();
-  const stmt = db.prepare('SELECT * FROM produk ORDER BY rowid ASC;');
-  const rows: Product[] = [];
-  while (stmt.step()) rows.push(rowToProduct(stmt.getAsObject()));
-  stmt.free();
-  return rows;
+  const db = getDB();
+  const res = await db.query('SELECT * FROM produk ORDER BY rowid ASC;');
+  return (res.values ?? []).map(rowToProduct);
 }
 
 export async function updateProduk(id: string, patch: Partial<Product>) {
-  const db = await getDB();
-  db.run(
+  const db = getDB();
+  await db.run(
     `UPDATE produk SET
       nama_produk = COALESCE(?, nama_produk),
       harga_utuh = COALESCE(?, harga_utuh),
@@ -53,5 +50,4 @@ export async function updateProduk(id: string, patch: Partial<Product>) {
       id,
     ],
   );
-  await persist();
 }

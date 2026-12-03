@@ -1,5 +1,5 @@
 import type { CartItem, Receipt } from '../types';
-import { getDB, persist } from './client';
+import { getDB } from './client';
 
 function hitungStatus(stokKarung: number, stokEceran: number, isKarung: boolean) {
   if (stokKarung <= 0 && stokEceran <= 0) return 'habis';
@@ -16,90 +16,88 @@ export async function simpanTransaksi(opts: {
   change: number;
   idPengguna?: string;
 }) {
-  const db = await getDB();
+  const db = getDB();
   const idPengguna = opts.idPengguna ?? 'u2';
 
-  db.run('BEGIN TRANSACTION;');
-  try {
-    db.run(
-      `INSERT INTO transaksi (id, tanggal_waktu, total_tagihan, uang_diterima, kembalian, id_pengguna)
+  await db.run(
+    `INSERT INTO transaksi (id, tanggal_waktu, total_tagihan, uang_diterima, kembalian, id_pengguna)
+     VALUES (?, ?, ?, ?, ?, ?);`,
+    [opts.id, opts.waktu, opts.total, opts.paid, opts.change, idPengguna],
+  );
+
+  for (const item of opts.items) {
+    await db.run(
+      `INSERT INTO detail_transaksi (id, id_transaksi, id_produk, jenis_penjualan, qty_atau_berat, sub_total)
        VALUES (?, ?, ?, ?, ?, ?);`,
-      [opts.id, opts.waktu, opts.total, opts.paid, opts.change, idPengguna],
+      [
+        item.id,
+        opts.id,
+        item.productId,
+        item.unit === 'kg' ? 'eceran' : 'utuh',
+        item.qty,
+        item.price * item.qty,
+      ],
     );
 
-    for (const item of opts.items) {
-      db.run(
-        `INSERT INTO detail_transaksi (id, id_transaksi, id_produk, jenis_penjualan, qty_atau_berat, sub_total)
-         VALUES (?, ?, ?, ?, ?, ?);`,
-        [item.id, opts.id, item.productId, item.unit === 'kg' ? 'eceran' : 'utuh', item.qty, item.price * item.qty],
-      );
+    const res = await db.query(
+      'SELECT * FROM produk WHERE id = ? LIMIT 1;',
+      [item.productId],
+    );
+    const rows = res.values ?? [];
+    if (rows.length === 0) continue;
 
-      const stmt = db.prepare('SELECT * FROM produk WHERE id = ? LIMIT 1;');
-      stmt.bind([item.productId]);
-      if (!stmt.step()) {
-        stmt.free();
-        continue;
-      }
-      const p = stmt.getAsObject() as Record<string, unknown>;
-      stmt.free();
+    const p = rows[0] as Record<string, unknown>;
+    const isKarung = String(p.satuan) === 'karung' || p.isi_per_karung != null;
+    let stokKarung = Number(p.stok_karung ?? 0);
+    let stokEceran = Number(p.stok_eceran_kg ?? 0);
+    let dKarung = 0;
+    let dKg = 0;
 
-      const isKarung = String(p.satuan) === 'karung' || p.isi_per_karung != null;
-      let stokKarung = Number(p.stok_karung ?? 0);
-      let stokEceran = Number(p.stok_eceran_kg ?? 0);
-      let dKarung = 0;
-      let dKg = 0;
-
-      if (item.unit === 'karung') {
-        const qty = Math.min(item.qty, stokKarung);
-        stokKarung -= qty;
-        dKarung = -qty;
-      } else if (item.unit === 'kg' || item.unit === 'liter') {
-        if (isKarung) {
-          const qty = Math.min(item.qty, stokEceran);
-          stokEceran -= qty;
-          dKg = -qty;
-        } else {
-          const qty = Math.min(item.qty, stokKarung);
-          stokKarung -= qty;
-          dKarung = -qty;
-        }
+    if (item.unit === 'karung') {
+      const qty = Math.min(item.qty, stokKarung);
+      stokKarung -= qty;
+      dKarung = -qty;
+    } else if (item.unit === 'kg' || item.unit === 'liter') {
+      if (isKarung) {
+        const qty = Math.min(item.qty, stokEceran);
+        stokEceran -= qty;
+        dKg = -qty;
       } else {
         const qty = Math.min(item.qty, stokKarung);
         stokKarung -= qty;
         dKarung = -qty;
       }
-
-      const status = hitungStatus(stokKarung, stokEceran, isKarung);
-      db.run(
-        'UPDATE produk SET stok_karung = ?, stok_eceran_kg = ?, status = ? WHERE id = ?;',
-        [stokKarung, stokEceran, status, item.productId],
-      );
-      db.run(
-        `INSERT INTO log_stok (id, id_produk, jenis_aksi, perubahan_karung, perubahan_kg, waktu_catat, id_pengguna)
-         VALUES (?, ?, 'Penjualan', ?, ?, ?, ?);`,
-        [
-          `log-${opts.id}-${item.id}`,
-          item.productId,
-          dKarung,
-          dKg,
-          opts.waktu,
-          idPengguna,
-        ],
-      );
+    } else {
+      const qty = Math.min(item.qty, stokKarung);
+      stokKarung -= qty;
+      dKarung = -qty;
     }
 
-    db.run('COMMIT;');
-  } catch (err) {
-    db.run('ROLLBACK;');
-    throw err;
-  }
+    const status = hitungStatus(stokKarung, stokEceran, isKarung);
 
-  await persist();
+    await db.run(
+      'UPDATE produk SET stok_karung = ?, stok_eceran_kg = ?, status = ? WHERE id = ?;',
+      [stokKarung, stokEceran, status, item.productId],
+    );
+
+    await db.run(
+      `INSERT INTO log_stok (id, id_produk, jenis_aksi, perubahan_karung, perubahan_kg, waktu_catat, id_pengguna)
+       VALUES (?, ?, 'Penjualan', ?, ?, ?, ?);`,
+      [
+        `log-${opts.id}-${item.id}`,
+        item.productId,
+        dKarung,
+        dKg,
+        opts.waktu,
+        idPengguna,
+      ],
+    );
+  }
 }
 
 export async function getRiwayatHariIni(): Promise<Receipt[]> {
-  const db = await getDB();
-  const stmt = db.prepare(
+  const db = getDB();
+  const res = await db.query(
     `SELECT t.id, t.tanggal_waktu, t.total_tagihan, t.uang_diterima, t.kembalian,
             d.id AS detail_id, p.nama_produk, p.satuan, d.jenis_penjualan, d.qty_atau_berat, d.sub_total
      FROM transaksi t
@@ -108,9 +106,10 @@ export async function getRiwayatHariIni(): Promise<Receipt[]> {
      WHERE date(t.tanggal_waktu) = date('now', 'localtime')
      ORDER BY t.tanggal_waktu DESC;`,
   );
+
   const map = new Map<string, Receipt>();
-  while (stmt.step()) {
-    const r = stmt.getAsObject() as Record<string, unknown>;
+  const rows = res.values ?? [];
+  for (const r of rows) {
     const id = String(r.id);
     if (!map.has(id)) {
       map.set(id, {
@@ -134,6 +133,5 @@ export async function getRiwayatHariIni(): Promise<Receipt[]> {
       });
     }
   }
-  stmt.free();
   return [...map.values()];
 }

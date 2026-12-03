@@ -9,17 +9,14 @@ export interface Pengguna {
 }
 
 export async function login(username: string, pin: string): Promise<Pengguna | null> {
-  const db = await getDB();
-  const stmt = db.prepare(
+  const db = getDB();
+  const res = await db.query(
     'SELECT id, nama_lengkap, username, role FROM pengguna WHERE lower(username) = lower(?) AND pin_sandi = ? LIMIT 1;',
+    [username.trim(), pin],
   );
-  stmt.bind([username.trim(), pin]);
-  if (!stmt.step()) {
-    stmt.free();
-    return null;
-  }
-  const row = stmt.getAsObject();
-  stmt.free();
+  const rows = res.values ?? [];
+  if (rows.length === 0) return null;
+  const row = rows[0] as Record<string, unknown>;
   return {
     id: String(row.id),
     nama: String(row.nama_lengkap),
